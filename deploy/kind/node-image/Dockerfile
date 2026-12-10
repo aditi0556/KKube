@@ -63,6 +63,7 @@ RUN curl -fsSL -o /tmp/crio.tar.gz \
     && cd / && rm -rf /tmp/cri-o /tmp/crio.tar.gz
 
 COPY crio.conf.d/ /etc/crio/crio.conf.d/
+COPY registries.conf.d/ /etc/containers/registries.conf.d/
 
 # Boot CRI-O instead of containerd, and drop containerd's preloaded images
 # (unused by CRI-O; /var is copied into a volume for every node).

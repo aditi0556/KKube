@@ -35,9 +35,8 @@ How it works: checkpoint the Pod's containers with Kubernetes Forensic Container
 - Target platform (from the paper): Kubernetes v1.30, CRI-O v1.28 + CRIU, cgroup v1, Buildah 1.37.0, RabbitMQ 3.13, Persistent Volumes.
 - **Go 1.22**, module `kairokube`. Local cluster: **kind** with Kubernetes v1.30 node images (requirements D-4).
 - kind nodes use a **custom node image with CRI-O + CRIU** (not containerd): kind v0.29.0, Kubernetes v1.30.13, CRI-O v1.30.14, CRIU 4.3.1 (built from source). See `deploy/kind/node-image/`.
-- `kind load docker-image` does **not** work with CRI-O nodes (it imports into containerd). Images must come from a registry (OQ-7).
+- `kind load docker-image` does **not** work with CRI-O nodes (it imports into containerd). Use the **local registry** instead (D-5): tag and push as `localhost:5001/<image>:<tag>` and use that same name in manifests. From inside nodes it is also reachable as `http://kind-registry:5000`.
 - Nodes run **cgroup v2** (deviation from the paper's v1, D-4).
-- Not decided yet: registry (OQ-7). Ask before writing anything that depends on them.
 - **When unsure about anything, ask the user. Don't guess.**
 
 ## Host prerequisites
@@ -56,6 +55,11 @@ cmd/producer/            Producer test workload (E-1)
 cmd/consumer/            Consumer StatefulSet workload (E-2, E-3)
 cmd/experiment/          Experiment runner (§7)
 deploy/kind/             kind cluster config + CRI-O/CRIU node image
+deploy/images/           container images for our Go components (e.g. image-manager)
+internal/kube/           client-go clientset construction
+internal/checkpoint/     Phase 1 Checkpoint Create Request (nodes/proxy -> kubelet)
+internal/transfer/       Phase 2 Build & Push: Migration Manager side (Image Manager Job)
+internal/imagebuild/     Phase 2 Build & Push: Image Manager side (Buildah library)
 deploy/manifests/        Kubernetes manifests
 docs/KKube.pdf           The paper
 ```
@@ -64,8 +68,17 @@ Shared code goes under `internal/<pkg>/`. Create a package only when the first p
 
 ## Commands
 
-`make build` (binaries go to `bin/`), `make vet`, `make test`, `make fmt`.
-`make node-image` (build the kind node image), `make cluster-up` / `make cluster-down`.
+`make build` (binaries go to `bin/`), `make vet`, `make test`, `make fmt`. These pass the Buildah build tags (`GO_TAGS`) and build with `CGO_ENABLED=0`. When you call `go` directly, pass the same `-tags`.
+`make image-manager-image`: build the static Image Manager and push `localhost:5001/kairokube/image-manager:dev`.
+Dev run: `./bin/migration-manager checkpoint-push -context kind-kairokube -pod <pod>` (Phase 1 checkpoint + Phase 2 build & push).
+`make node-image` (build the kind node image), `make cluster-up` / `make cluster-down` (cluster-up also runs `registry-up`), `make registry-up` / `make registry-down`.
+
+## Implementation notes (verified)
+
+- The Image Manager runs Buildah in a privileged Job pod with the **vfs** storage driver. Overlay doesn't work when nested this deep.
+- It sets a no-op `NetworkInterface`, so Buildah doesn't look for netavark/CNI.
+- It needs writable `/var/tmp`, `/tmp`, `/run` and `/var/lib/containers`, provided as emptyDirs.
+- Checkpoint images are pushed as `kind-registry:5000/checkpoint/<ns>-<pod>-<container>:<time>`. Nodes pull the same repository as `localhost:5001/...` (D-5). Mapping the push name to the pull name is part of the Pull step (not built yet).
 
 ## Working style
 

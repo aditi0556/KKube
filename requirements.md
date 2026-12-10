@@ -222,7 +222,7 @@ Rule (D-3): **use Go wherever it can be used.** Anything the project writes or c
 | Container runtime | CRI-O v1.28 | Platform under test (already written in Go) |
 | Checkpoint/restore engine | CRIU | Required by CRI-O/FCC. A C program with no Go replacement |
 | Message broker server | RabbitMQ 3.13 | Paper's broker (an Erlang server). Only its client is Go |
-| Container registry | Google Artifact Registry | Not Artifact Registry, because the cluster is local (D-4). **Which local registry to use is undecided** (OQ-7) |
+| Container registry | Google Artifact Registry | Local `registry:3.1.4` container (D-5), replacing Artifact Registry |
 | Cluster config | Kubernetes manifests (YAML) | Declarative config, not code |
 | Cluster | 3 GCE e2-medium VMs | **Local kind cluster** (D-4). Node image Kubernetes v1.30 |
 | Go version / module | — | **Go 1.22**, module `kairokube` (D-4) |
@@ -239,13 +239,13 @@ Rule (D-3): **use Go wherever it can be used.** Anything the project writes or c
 | OQ-4 | **StatefulSet recreation.** After the source StatefulSet Pod is stopped and deleted, how is its replacement (same identity) created on the target node *from the checkpoint image*, given that the StatefulSet controller recreates Pods from its own template? Not specified. |
 | OQ-5 | **Trigger interface.** How does the Migration Manager receive a migration request (CLI, HTTP API, Kubernetes custom resource)? Not specified. |
 | OQ-6 | **Pod deletion in S3.** §III.C says the source must be deleted before the target is created, but Fig. 4 shows only *Service Stop* and no explicit delete step. When and how the source Pod is deleted needs to be decided. |
-| OQ-7 | **Registry.** The cluster is a local kind cluster (D-4). Which registry should the kind nodes push to and pull from (e.g. a local registry container)? Not decided. |
+| OQ-7 | ~~Registry.~~ **Resolved:** a local `registry:3.1.4` container, `kind-registry` (D-5). |
 | OQ-8 | ~~Go version and module path.~~ **Resolved:** Go 1.22, module `kairokube` (D-4). |
 | OQ-9 | **Secondary queue design.** How is the secondary queue created in RabbitMQ (separate queue, fan-out, per-Pod)? How are message IDs assigned so that the *cutoff message ID* can be recorded and replay can stop at it? How does replay skip messages already included in the checkpointed state? Not specified. |
 | OQ-10 | **Replay messages.** Fig. 4 names *Replay Start / Status Update Request / Status Update / Stop*, but the paper does not define their transport or payloads. |
-| OQ-11 | **Rsync vs registry.** §IV.A says checkpoint files go over Rsync/SSH, while §III.B says images go through the registry. Exactly where Rsync fits in the flow is not stated. |
+| OQ-11 | ~~Rsync vs registry.~~ **Resolved:** Rsync becomes an *optional* transfer, used only in builder-node mode (D-6). |
 | OQ-12 | **Messages after the stop.** What happens to messages that arrive after the cutoff message ID? Which Pod processes them, and from which queue? Not specified for S3. |
-| OQ-13 | **Image Manager deployment form** (DaemonSet, host process, and so on). Fig. 1 only shows it on each worker node. |
+| OQ-13 | ~~Image Manager deployment form.~~ **Resolved:** a Kubernetes Job per build (D-6). |
 | OQ-15 | ~~Container runtime on kind.~~ **Resolved:** custom kind node image with **CRI-O + CRIU**, matching K-5 (D-4). |
 | OQ-16 | ~~cgroup version.~~ **Resolved:** stay on **cgroup v2**, a deviation from K-7 (D-4). `criu check --all` passes on v2. |
 | OQ-14 | **Multiple replicas.** Does a migration request target one StatefulSet replica (one Pod) or the whole StatefulSet? Fig. 4 shows one Source and one Target node. |
@@ -302,7 +302,32 @@ Impact:
   - **CRIU 4.3.1**, compiled from source. The paper gives no CRIU version, and Debian bookworm only packages 3.17.1, which is too old for the host's 7.0 kernel.
 - **cgroup v2** instead of the paper's cgroup v1 (K-7). The host runs v2, and switching it would affect the whole machine.
   - **Verified:** `criu check --all` reports "Looks good." on the host kernel (7.0, cgroup v2), run inside the node image as a privileged container.
-- **Impact:** every node is a container on one host and they share its CPU, so absolute timings will not be comparable with the paper's. The registry (OQ-7) still has to be decided for kind.
+- **Impact:** every node is a container on one host and they share its CPU, so absolute timings will not be comparable with the paper's. The registry is covered by D-5.
+
+---
+
+### D-5 — Local registry for kind (resolves OQ-7)
+
+- A `registry:3.1.4` container named **`kind-registry`** replaces Google Artifact Registry (K-8). It is attached to kind's Docker network.
+- **One image name everywhere:** `localhost:5001/<image>:<tag>`.
+  - On the host, Docker pushes to `localhost:5001`.
+  - On every node, CRI-O maps `localhost:5001` to `kind-registry:5000` over plain HTTP (`deploy/kind/node-image/registries.conf.d/50-kind-registry.conf`). This is fine for local development only.
+- **Verified:**
+  - An image pushed from the host was pulled by a pod on `kairokube-worker2`.
+  - All 3 nodes can reach `http://kind-registry:5000/v2/`.
+- Needed because `kind load` imports images into containerd, which CRI-O nodes don't use.
+
+---
+
+### D-6 — Image Manager as a Job; configurable build location (resolves OQ-11, OQ-13)
+
+- **Form:** for each checkpoint, the Migration Manager creates a short-lived Kubernetes **Job** that runs the Image Manager. The Job builds the OCI checkpoint image, pushes it, and exits. Creating the Job goes through the API Server (AR-1).
+- **Build location is a setting** (general solution, not specific to kind):
+  - `source` (default, built first): the Job runs on the source node and reads the checkpoint `.tar` locally. The checkpoint crosses the network once (registry push, then pull).
+    - Trade-off: the build uses the source node's resources while the service is running.
+  - `builder:<node>` (later feature): the Job runs on a dedicated builder node. The `.tar` is first copied there with Go SSH/SFTP, which plays the part of the paper's Rsync (K-9).
+    - Trade-off: one extra copy of the checkpoint (adds to `checkpoint_transfer`), in exchange for keeping build load off the source node.
+- Both modes can be measured and compared once both exist.
 
 ---
 
