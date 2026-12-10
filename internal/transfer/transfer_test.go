@@ -67,3 +67,33 @@ func TestLastLine(t *testing.T) {
 		t.Errorf("lastLine = %q", got)
 	}
 }
+
+func TestPullImageRef(t *testing.T) {
+	got, err := PullImageRef("kind-registry:5000/checkpoint/x:t", "kind-registry:5000", "localhost:5001")
+	if err != nil || got != "localhost:5001/checkpoint/x:t" {
+		t.Errorf("PullImageRef = %q, %v", got, err)
+	}
+	if got, _ := PullImageRef("r:1/a:b", "r:1", ""); got != "r:1/a:b" {
+		t.Errorf("empty pull registry should keep name, got %q", got)
+	}
+	if _, err := PullImageRef("other:1/a:b", "r:1", "p:2"); err == nil {
+		t.Error("expected error for image outside push registry")
+	}
+}
+
+func TestNewPullJobRunsOnTargetWithRuntimeSocket(t *testing.T) {
+	j := NewPullJob(Config{Namespace: "default", ImageManagerImage: "im:dev"}, "kairokube-worker2", "app", "localhost:5001/checkpoint/x:t")
+	ps := j.Spec.Template.Spec
+	if ps.NodeName != "kairokube-worker2" {
+		t.Errorf("NodeName = %q, want target node", ps.NodeName)
+	}
+	if got := strings.Join(ps.Containers[0].Args, " "); got != "pull -image localhost:5001/checkpoint/x:t -runtime-endpoint unix:///var/run/crio/crio.sock" {
+		t.Errorf("args = %q", got)
+	}
+	if ps.Volumes[0].HostPath == nil || ps.Volumes[0].HostPath.Path != RuntimeSocketDir {
+		t.Errorf("volumes = %+v", ps.Volumes)
+	}
+	if sc := ps.Containers[0].SecurityContext; sc != nil && sc.Privileged != nil && *sc.Privileged {
+		t.Error("pull job should not be privileged")
+	}
+}

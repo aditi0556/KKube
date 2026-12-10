@@ -331,6 +331,28 @@ Impact:
 
 ---
 
+### D-7 — Checkpoint Pull via the node's CRI socket
+
+- Kubernetes has no API to make a node pull an image, and a normal Pod can't reference a checkpoint image without CRI-O trying to restore it. So the **Checkpoint Pull Request** (FR-2, Fig. 4) runs an Image Manager **Job on the target node**. It calls the CRI `ImageService.PullImage` over CRI-O's socket (`/var/run/crio/crio.sock`), using `k8s.io/cri-api` in Go.
+- The image lands in the target node's own image store, so the restore step doesn't download it. Pull time is measured separately, as part of `checkpoint_transfer`.
+- Push and pull names can differ: a `-pull-registry` setting rewrites the push registry prefix to the name the nodes resolve (in kind, `kind-registry:5000` → `localhost:5001`, D-5).
+- **Interim, until OQ-2 is decided:** the target node is given by hand (`-target-node`). It must exist and differ from the source node.
+
+### D-8 — Service Stop (first version)
+
+- The source Pod is deleted **gracefully** through the API Server, with a UID precondition. The Migration Manager then waits until that Pod no longer exists. The time is recorded as `service_stop`.
+- It runs **after** the checkpoint pull, in the paper's order (Fig. 4), so the transfer doesn't add to downtime.
+- **Not yet covered:**
+  - recording the cutoff message ID (OQ-9, needs the Consumer)
+  - StatefulSet-owned Pods, which are refused with an error because the StatefulSet would recreate them at once (OQ-4)
+  - deciding exactly when the source Pod is deleted (OQ-6)
+- **Verified:** `migrate` moved the 2-container test Pod's checkpoints from `kairokube-worker` to `kairokube-worker2`:
+  - The pulled image digests match the pushed ones.
+  - The source Pod was removed.
+  - No Jobs were left behind.
+
+---
+
 ## Appendix A — External platform notes (NOT from the paper, verify before use)
 
 These come from Kubernetes and CRI-O documentation, not from the paper. Confirm each one against the exact versions deployed.

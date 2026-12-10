@@ -92,28 +92,10 @@ func BuildPush(ctx context.Context, cs kubernetes.Interface, cfg Config, r Reque
 	if !strings.HasPrefix(path.Clean(r.Archive), CheckpointDir+"/") {
 		return nil, fmt.Errorf("archive %q is not under %s", r.Archive, CheckpointDir)
 	}
-	if cfg.PollInterval == 0 {
-		cfg.PollInterval = 500 * time.Millisecond
-	}
 	start := time.Now()
 	image := ImageRef(cfg.Registry, r)
 
-	jobs := cs.BatchV1().Jobs(cfg.Namespace)
-	job, err := jobs.Create(ctx, NewJob(cfg, r, image), metav1.CreateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("create image manager job: %w", err)
-	}
-	defer func() {
-		bg := metav1.DeletePropagationBackground
-		_ = jobs.Delete(context.Background(), job.Name, metav1.DeleteOptions{PropagationPolicy: &bg})
-	}()
-
-	if err := waitForJob(ctx, cs, cfg, job.Name); err != nil {
-		logs, _ := jobLogs(ctx, cs, cfg.Namespace, job.Name)
-		return nil, fmt.Errorf("image manager job %s: %w\n%s", job.Name, err, logs)
-	}
-
-	logs, err := jobLogs(ctx, cs, cfg.Namespace, job.Name)
+	jobName, logs, err := runJob(ctx, cs, cfg, NewJob(cfg, r, image))
 	if err != nil {
 		return nil, err
 	}
@@ -122,14 +104,14 @@ func BuildPush(ctx context.Context, cs kubernetes.Interface, cfg Config, r Reque
 		Digest string `json:"digest"`
 	}
 	if err := json.Unmarshal(lastLine(logs), &out); err != nil || out.Digest == "" {
-		return nil, fmt.Errorf("image manager job %s: no result in output:\n%s", job.Name, logs)
+		return nil, fmt.Errorf("image manager job %s: no result in output:\n%s", jobName, logs)
 	}
 	d := time.Since(start)
 	return &Result{
 		Container:  r.Container,
 		Image:      out.Image,
 		Digest:     out.Digest,
-		Job:        job.Name,
+		Job:        jobName,
 		Duration:   d,
 		DurationMs: d.Milliseconds(),
 	}, nil
@@ -192,6 +174,31 @@ func NewJob(cfg Config, r Request, image string) *batchv1.Job {
 			},
 		},
 	}
+}
+
+// runJob creates job, waits for it to finish, returns its name and logs, and
+// deletes it afterwards. All calls go through the API Server (AR-1).
+func runJob(ctx context.Context, cs kubernetes.Interface, cfg Config, job *batchv1.Job) (string, string, error) {
+	if cfg.PollInterval == 0 {
+		cfg.PollInterval = 500 * time.Millisecond
+	}
+	jobs := cs.BatchV1().Jobs(cfg.Namespace)
+	created, err := jobs.Create(ctx, job, metav1.CreateOptions{})
+	if err != nil {
+		return "", "", fmt.Errorf("create image manager job: %w", err)
+	}
+	name := created.Name
+	defer func() {
+		bg := metav1.DeletePropagationBackground
+		_ = jobs.Delete(context.Background(), name, metav1.DeleteOptions{PropagationPolicy: &bg})
+	}()
+
+	if err := waitForJob(ctx, cs, cfg, name); err != nil {
+		logs, _ := jobLogs(ctx, cs, cfg.Namespace, name)
+		return name, logs, fmt.Errorf("image manager job %s: %w\n%s", name, err, logs)
+	}
+	logs, err := jobLogs(ctx, cs, cfg.Namespace, name)
+	return name, logs, err
 }
 
 func waitForJob(ctx context.Context, cs kubernetes.Interface, cfg Config, name string) error {

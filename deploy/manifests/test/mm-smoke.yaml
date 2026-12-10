@@ -1,0 +1,17 @@
+# Test Pod for the Migration Manager: 2 containers, so checkpointing covers
+# every container in the Pod (FR-7). Pinned to the source node.
+# The image comes from the local registry (push it first, see docs/development.md).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mm-smoke
+  namespace: default
+spec:
+  nodeName: kairokube-worker
+  containers:
+  - name: counter
+    image: localhost:5001/busybox:1.36
+    command: [sh, -c, 'i=0; while true; do i=$((i+1)); echo $i; sleep 1; done']
+  - name: sidecar
+    image: localhost:5001/busybox:1.36
+    command: [sh, -c, 'while true; do date; sleep 2; done']
